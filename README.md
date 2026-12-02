@@ -122,7 +122,7 @@ The first shop of a run always offers a normal Buffoon pack. If you turn off one
 
 ## Version
 
-Current version: `0.6.1`
+Current version: `1.0.0`
 
 ## Author
 

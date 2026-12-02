@@ -921,7 +921,7 @@ local function refresh_rows()
             local is_on = not blocklist[center.key]
             row.key = center.key
             row.number = tostring(start_index + i)
-            row.name = truncate(safe_name(center), 28)
+            row.name = truncate(safe_name(center), 22)
             row.set = center.set == "Joker" and rarity_name(center.rarity) or (center.set or "")
             row.selected = is_on and "On" or "Off"
             set_colour(row.colour, state_colour(is_on, group_active and true or false))
@@ -1116,16 +1116,16 @@ local function item_row(i)
         nodes = {
             {
                 n = G.UIT.C,
-                config = { align = "cr", minw = 0.6, padding = 0.04 },
-                nodes = { ref_text_node(row, "number", 0.3, G.C.UI.TEXT_INACTIVE) }
+                config = { align = "cr", minw = 0.42, padding = 0.02 },
+                nodes = { ref_text_node(row, "number", 0.26, G.C.UI.TEXT_INACTIVE) }
             },
             {
                 n = G.UIT.C,
                 config = {
                     align = "cm",
-                    minw = 1.0,
-                    minh = 0.42,
-                    padding = 0.04,
+                    minw = 0.75,
+                    minh = 0.38,
+                    padding = 0.03,
                     r = 0.08,
                     hover = true,
                     shadow = true,
@@ -1134,33 +1134,33 @@ local function item_row(i)
                     row = i,
                     tooltip = row.tooltip
                 },
-                nodes = { ref_text_node(row, "selected", 0.32) }
+                nodes = { ref_text_node(row, "selected", 0.28) }
             },
             {
                 n = G.UIT.C,
                 config = {
                     align = "cm",
-                    minw = 1.25,
-                    minh = 0.42,
-                    padding = 0.04,
+                    minw = 1.0,
+                    minh = 0.38,
+                    padding = 0.03,
                     r = 0.05,
                     colour = G.C.UI.BACKGROUND_INACTIVE,
                     tooltip = row.tooltip
                 },
-                nodes = { ref_text_node(row, "set", 0.29, G.C.UI.TEXT_LIGHT) }
+                nodes = { ref_text_node(row, "set", 0.25, G.C.UI.TEXT_LIGHT) }
             },
             {
                 n = G.UIT.C,
                 config = {
                     align = "cl",
-                    minw = 4.4,
-                    minh = 0.42,
-                    padding = 0.04,
+                    minw = 2.95,
+                    minh = 0.38,
+                    padding = 0.03,
                     r = 0.05,
                     colour = G.C.WHITE,
                     tooltip = row.tooltip
                 },
-                nodes = { ref_text_node(row, "name", 0.33, G.C.UI.TEXT_DARK) }
+                nodes = { ref_text_node(row, "name", 0.29, G.C.UI.TEXT_DARK) }
             }
         }
     }
@@ -1174,7 +1174,7 @@ local function list_column(column)
     end
     return {
         n = G.UIT.C,
-        config = { align = "tm", padding = 0.05, minw = 7.5 },
+        config = { align = "tm", padding = 0.03 },
         nodes = rows
     }
 end
@@ -1199,8 +1199,18 @@ local function curated_card_type(_type)
         or _type == "Consumeables"
 end
 
+-- Shop slots and pack contents, plus the Joker and consumable areas so that
+-- cards that create random cards mid-run (Judgment, Riff-raff, The Emperor,
+-- Purple Seal, Wraith, The Soul and so on) respect the Off list too. Cards
+-- made with a fixed key are left alone because they skip the pool entirely.
 local function curated_card_area(area)
-    return area and (area == G.shop_jokers or area == G.pack_cards)
+    if not area then
+        return false
+    end
+    return area == G.shop_jokers
+        or area == G.pack_cards
+        or area == G.jokers
+        or area == G.consumeables
 end
 
 MOD.config_tab = function()
@@ -1219,13 +1229,13 @@ MOD.config_tab = function()
             padding = 0.1,
             r = 0.1,
             colour = G.C.BLACK,
-            minw = 11.5,
-            minh = 7.4
+            minw = 10.8,
+            minh = 7.0
         },
         nodes = {
             {
                 n = G.UIT.C,
-                config = { align = "tm", padding = 0.05, minw = 11.1, minh = 6.8 },
+                config = { align = "tm", padding = 0.05, minw = 10.6 },
                 nodes = {
                     text_node("Shop Curator", 0.42, G.C.ORANGE),
                     {
@@ -1234,7 +1244,7 @@ MOD.config_tab = function()
                         nodes = {
                             {
                                 n = G.UIT.C,
-                                config = { align = "tm", padding = 0.02, minw = 4.8 },
+                                config = { align = "tm", padding = 0.02, minw = 4.4 },
                                 nodes = {
                                     toggle_row("Mod status", "enabled"),
                                     toggle_row("Shop cards", "force_shop_cards")
@@ -1242,7 +1252,7 @@ MOD.config_tab = function()
                             },
                             {
                                 n = G.UIT.C,
-                                config = { align = "tm", padding = 0.02, minw = 4.8 },
+                                config = { align = "tm", padding = 0.02, minw = 4.4 },
                                 nodes = {
                                     toggle_row("Vouchers", "force_vouchers"),
                                     toggle_row("Boosters", "force_boosters")
@@ -1322,7 +1332,7 @@ MOD.config_tab = function()
                     },
                     {
                         n = G.UIT.C,
-                        config = { align = "tm", padding = 0.04, minw = 11.0 },
+                        config = { align = "tm", padding = 0.02 },
                         nodes = { list_columns() }
                     }
                 }
@@ -1362,6 +1372,23 @@ function get_next_voucher_key(...)
         end)
     end
     return old_get_next_voucher_key(unpack(args))
+end
+
+-- Steamodded fills the shop's voucher slots with SMODS.get_next_vouchers,
+-- which reads get_current_pool('Voucher') directly instead of going through
+-- get_next_voucher_key, so the hook above never ran for the shop. Wrapping
+-- it here is what makes the voucher Off list apply to shop vouchers.
+if SMODS and SMODS.get_next_vouchers then
+    local old_smods_get_next_vouchers = SMODS.get_next_vouchers
+    function SMODS.get_next_vouchers(...)
+        local args = { ... }
+        if config.force_vouchers then
+            return with_blocked_keys_banned("voucher_blocklist", function()
+                return old_smods_get_next_vouchers(unpack(args))
+            end)
+        end
+        return old_smods_get_next_vouchers(unpack(args))
+    end
 end
 
 -- The first shop of a run always offers a normal Buffoon pack, and the game
