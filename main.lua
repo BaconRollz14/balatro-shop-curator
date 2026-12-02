@@ -6,6 +6,9 @@ config.enabled = config.enabled ~= false
 config.force_shop_cards = config.force_shop_cards ~= false
 config.force_vouchers = config.force_vouchers ~= false
 config.force_boosters = config.force_boosters ~= false
+-- true: every enabled Joker gets the same chance and Legendaries can show up
+-- in the shop. false: the game's normal rarity odds, with Off items removed.
+config.equal_joker_odds = config.equal_joker_odds ~= false
 config.card_blocklist = config.card_blocklist or {}
 config.voucher_blocklist = config.voucher_blocklist or {}
 config.booster_blocklist = config.booster_blocklist or {}
@@ -40,7 +43,7 @@ local ShopCurator = {
         vouchers = 1,
         boosters = 1
     },
-    rows_per_column = 8,
+    rows_per_column = 7,
     columns = 2,
     filter_depth = 0,
     preset_slot = 1,
@@ -579,13 +582,16 @@ end
 -- Every enabled shop Joker in one pool, so each card has the same chance
 -- regardless of rarity. Entries are copied because the game reuses the
 -- pool table between calls.
-local function flat_joker_pool()
+local function flat_joker_pool(include_legendary)
     local pool, seen = {}, {}
     if not G or not G.P_CENTERS then
         return pool
     end
 
     for _, rarity in ipairs(shop_joker_rarities()) do
+        if rarity == "Legendary" and not include_legendary then
+            break
+        end
         local rarity_pool = old_get_current_pool("Joker", rarity, rarity == "Legendary", "shopcurator_flat")
         for _, key in ipairs(unblocked_pool_entries(rarity_pool)) do
             if not seen[key] and center_has_rarity(G.P_CENTERS[key], rarity) then
@@ -606,7 +612,12 @@ local function build_available_fallback_pool(_type)
 
     local seen = {}
     if _type == "Joker" then
-        fallback = flat_joker_pool()
+        -- Original odds keep Legendaries out when a rarity runs dry, unless
+        -- Legendaries are all that's left on (e.g. the Legendary Party preset).
+        fallback = flat_joker_pool(config.equal_joker_odds)
+        if #fallback == 0 then
+            fallback = flat_joker_pool(true)
+        end
     else
         local pool = old_get_current_pool(_type, nil, nil, "shopcurator_fallback")
         for _, key in ipairs(pool) do
@@ -626,10 +637,11 @@ function get_current_pool(_type, _rarity, _legendary, _append)
     if config.enabled
         and ShopCurator.filter_depth > 0
         and config.force_shop_cards
+        and config.equal_joker_odds
         and _type == "Joker"
         and not _rarity
         and not _legendary then
-        local flat_pool = flat_joker_pool()
+        local flat_pool = flat_joker_pool(true)
         if #flat_pool > 0 then
             return flat_pool, "Joker_shopcurator_flat" .. (_append or "")
         end
@@ -697,6 +709,15 @@ local function sync_toggles()
     for _, key in ipairs({ "force_shop_cards", "force_vouchers", "force_boosters" }) do
         set_colour(toggle_colour(key), state_colour(config[key], config.enabled))
     end
+
+    -- Both odds modes are valid choices, so they get their own colours
+    -- instead of green/red, and go grey when the setting isn't in use.
+    ShopCurator.labels.equal_joker_odds = config.equal_joker_odds and "Balanced" or "Original"
+    local odds_active = config.enabled and config.force_shop_cards
+    set_colour(toggle_colour("equal_joker_odds"),
+        not odds_active and G.C.UI.BACKGROUND_INACTIVE
+        or config.equal_joker_odds and G.C.PURPLE
+        or G.C.BLUE)
 end
 
 local function preset_key(slot)
@@ -729,14 +750,23 @@ local function key_set(...)
     return set
 end
 
+-- Steamodded stores attribute tags on each card as center.attributes, and
+-- some tags have aliases (other tags that count as the same thing).
 local function has_any_attribute(center, attributes)
-    if not (SMODS and type(SMODS.has_attribute) == "function") then
+    local tags = center and center.attributes
+    if type(tags) ~= "table" then
         return false
     end
+    local defs = SMODS and SMODS.Attributes or {}
     for _, attribute in ipairs(attributes or {}) do
-        local ok, result = pcall(SMODS.has_attribute, center, attribute)
-        if ok and result then
+        if tags[attribute] then
             return true
+        end
+        local def = defs[attribute]
+        for _, alias in ipairs(def and def.alias or {}) do
+            if tags[alias] then
+                return true
+            end
         end
     end
     return false
@@ -1005,10 +1035,51 @@ G.FUNCS.shopcurator_preset_save = function(e)
     save_config()
 end
 
-local function apply_blocklists(lists)
+-- Loading a preset can change cards in any category, often none of them on
+-- the page being viewed. So after loading, jump to the first card that
+-- changed and say how many changed, so the result is visible.
+-- Loading a preset can change cards in any category, often none of them on
+-- the page being viewed. So after loading, jump to a card the preset has
+-- Off (one it just turned Off if there is one) and say how many are Off.
+local function apply_blocklists(lists, name)
+    local before = {}
     for _, blocklist_key in ipairs(BLOCKLIST_KEYS) do
+        before[blocklist_key] = config[blocklist_key] or {}
         config[blocklist_key] = copy_blocklist(lists[blocklist_key])
     end
+
+    local per_page = ShopCurator.rows_per_column * ShopCurator.columns
+    local total_off, changed = 0, 0
+    local newly_off, any_off
+    for category_index, pool_name in ipairs(ShopCurator.categories) do
+        local blocklist_key = ShopCurator.pool_defs[pool_name].blocklist
+        for i, center in ipairs(ensure_pool(pool_name)) do
+            local was_off = before[blocklist_key][center.key] and true or false
+            local is_off = config[blocklist_key][center.key] and true or false
+            if was_off ~= is_off then
+                changed = changed + 1
+            end
+            if is_off then
+                total_off = total_off + 1
+                any_off = any_off or { category_index, i }
+                if not was_off then
+                    newly_off = newly_off or { category_index, i }
+                end
+            end
+        end
+    end
+
+    -- A page of On cards looks the same whatever was loaded, so show an Off
+    -- card even when the preset was already active.
+    local target = newly_off or any_off
+    if target then
+        ShopCurator.category_index = target[1]
+        ShopCurator.page[ShopCurator.categories[target[1]]] = math.ceil(target[2] / per_page)
+    end
+
+    local summary = total_off == 0 and "everything on" or (total_off .. " off")
+    ShopCurator.labels.status = name .. ": " .. summary .. (changed == 0 and " (already active)" or "")
+
     refresh_rows()
     save_config()
 end
@@ -1016,7 +1087,7 @@ end
 G.FUNCS.shopcurator_preset_load = function(e)
     local preset = config.presets[preset_key(ShopCurator.preset_slot)]
     if preset then
-        apply_blocklists(preset)
+        apply_blocklists(preset, "Slot " .. ShopCurator.preset_slot)
     end
 end
 
@@ -1028,7 +1099,7 @@ end
 G.FUNCS.shopcurator_builtin_load = function(e)
     local def = BUILTIN_PRESETS[ShopCurator.builtin_index]
     if def then
-        apply_blocklists(builtin_blocklists(def))
+        apply_blocklists(builtin_blocklists(def), def.label)
     end
 end
 
@@ -1078,14 +1149,14 @@ local function button_node(label, button, extra, width)
     }
 end
 
-local function toggle_row(label, key)
+local function toggle_inline(label, key)
     return {
-        n = G.UIT.R,
-        config = { align = "cm", padding = 0.012 },
+        n = G.UIT.C,
+        config = { align = "cm", padding = 0.04 },
         nodes = {
             {
                 n = G.UIT.C,
-                config = { align = "cl", minw = 2.6 },
+                config = { align = "cm", padding = 0.03 },
                 nodes = { text_node(label, 0.26) }
             },
             {
@@ -1108,11 +1179,77 @@ local function toggle_row(label, key)
     }
 end
 
+local ODDS_TOOLTIP = {
+    title = "Joker odds",
+    text = {
+        "Balanced: every enabled Joker has the same",
+        "chance, and Legendaries can appear in the shop.",
+        "Original: the game's normal rarity odds,",
+        "with your Off Jokers removed."
+    }
+}
+
+-- The odds switch sits at the end of the main switch row, with its own
+-- colours (purple/blue) so it stands out from the On/Off buttons.
+local function odds_inline()
+    return {
+        n = G.UIT.C,
+        config = { align = "cm", padding = 0.04 },
+        nodes = {
+            {
+                n = G.UIT.C,
+                config = { align = "cm", padding = 0.03 },
+                nodes = { text_node("Joker odds", 0.28, G.C.ORANGE) }
+            },
+            {
+                n = G.UIT.C,
+                config = {
+                    align = "cm",
+                    minw = 1.5,
+                    minh = 0.34,
+                    padding = 0.04,
+                    r = 0.1,
+                    hover = true,
+                    shadow = true,
+                    colour = toggle_colour("equal_joker_odds"),
+                    button = "shopcurator_toggle",
+                    config_key = "equal_joker_odds",
+                    tooltip = ODDS_TOOLTIP
+                },
+                nodes = { ref_text_node(ShopCurator.labels, "equal_joker_odds", 0.27) }
+            }
+        }
+    }
+end
+
+-- Everything in the menu is sized in the units below and then enlarged by
+-- UI_SCALE in one pass, so the whole menu can be resized from one number.
+local UI_SCALE = 1.3
+local SCALED_KEYS = { "minw", "minh", "maxw", "maxh", "w", "h", "padding", "r", "scale" }
+
+local function scale_ui(node, factor)
+    if type(node) ~= "table" then
+        return node
+    end
+    local cfg = node.config
+    if type(cfg) == "table" then
+        for _, key in ipairs(SCALED_KEYS) do
+            if type(cfg[key]) == "number" then
+                cfg[key] = cfg[key] * factor
+            end
+        end
+    end
+    for _, child in ipairs(node.nodes or {}) do
+        scale_ui(child, factor)
+    end
+    return node
+end
+
 local function item_row(i)
     local row = ShopCurator.rows[i]
     return {
         n = G.UIT.R,
-        config = { align = "cm", padding = 0.02 },
+        config = { align = "cm", padding = 0.012 },
         nodes = {
             {
                 n = G.UIT.C,
@@ -1124,7 +1261,7 @@ local function item_row(i)
                 config = {
                     align = "cm",
                     minw = 0.75,
-                    minh = 0.38,
+                    minh = 0.34,
                     padding = 0.03,
                     r = 0.08,
                     hover = true,
@@ -1141,7 +1278,7 @@ local function item_row(i)
                 config = {
                     align = "cm",
                     minw = 1.0,
-                    minh = 0.38,
+                    minh = 0.34,
                     padding = 0.03,
                     r = 0.05,
                     colour = G.C.UI.BACKGROUND_INACTIVE,
@@ -1154,7 +1291,7 @@ local function item_row(i)
                 config = {
                     align = "cl",
                     minw = 2.95,
-                    minh = 0.38,
+                    minh = 0.34,
                     padding = 0.03,
                     r = 0.05,
                     colour = G.C.WHITE,
@@ -1220,44 +1357,33 @@ MOD.config_tab = function()
     for _, pool_name in ipairs(ShopCurator.categories) do
         ensure_pool(pool_name)
     end
+    ShopCurator.labels.status = ""
     refresh_rows()
 
-    return {
+    return scale_ui({
         n = G.UIT.ROOT,
         config = {
             align = "cm",
             padding = 0.1,
             r = 0.1,
             colour = G.C.BLACK,
-            minw = 10.8,
-            minh = 7.0
+            minw = 10.8
         },
         nodes = {
             {
                 n = G.UIT.C,
                 config = { align = "tm", padding = 0.05, minw = 10.6 },
                 nodes = {
-                    text_node("Shop Curator", 0.42, G.C.ORANGE),
                     {
                         n = G.UIT.R,
-                        config = { align = "tm", padding = 0.02 },
+                        config = { align = "cm", padding = 0.02 },
                         nodes = {
-                            {
-                                n = G.UIT.C,
-                                config = { align = "tm", padding = 0.02, minw = 4.4 },
-                                nodes = {
-                                    toggle_row("Mod status", "enabled"),
-                                    toggle_row("Shop cards", "force_shop_cards")
-                                }
-                            },
-                            {
-                                n = G.UIT.C,
-                                config = { align = "tm", padding = 0.02, minw = 4.4 },
-                                nodes = {
-                                    toggle_row("Vouchers", "force_vouchers"),
-                                    toggle_row("Boosters", "force_boosters")
-                                }
-                            }
+                            toggle_inline("Mod", "enabled"),
+                            toggle_inline("Shop cards", "force_shop_cards"),
+                            toggle_inline("Vouchers", "force_vouchers"),
+                            toggle_inline("Boosters", "force_boosters"),
+                            { n = G.UIT.B, config = { w = 0.3, h = 0.1 } },
+                            odds_inline()
                         }
                     },
                     {
@@ -1327,18 +1453,24 @@ MOD.config_tab = function()
                             },
                             button_node(">", "shopcurator_builtin_select", { step = 1 }, 0.45),
                             { n = G.UIT.B, config = { w = 0.12, h = 0.1 } },
-                            button_node("Load", "shopcurator_builtin_load", { colour = G.C.BLUE }, 0.8)
+                            button_node("Load", "shopcurator_builtin_load", { colour = G.C.BLUE }, 0.8),
+                            { n = G.UIT.B, config = { w = 0.25, h = 0.1 } },
+                            {
+                                n = G.UIT.C,
+                                config = { align = "cl", minw = 3.4 },
+                                nodes = { ref_text_node(ShopCurator.labels, "status", 0.26, G.C.ORANGE) }
+                            }
                         }
                     },
                     {
-                        n = G.UIT.C,
+                        n = G.UIT.R,
                         config = { align = "tm", padding = 0.02 },
                         nodes = { list_columns() }
                     }
                 }
             }
         }
-    }
+    }, UI_SCALE)
 end
 
 if SMODS and SMODS.create_shop_card then

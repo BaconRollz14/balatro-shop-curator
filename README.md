@@ -2,7 +2,7 @@
 
 Shop Curator is a Balatro mod for Steamodded that adds an in-game config menu for choosing which shop cards, vouchers, and booster packs are allowed to appear during a run.
 
-Anything you turn off is filtered out of the shop and booster packs. Tarot, Planet, Spectral, voucher and booster odds stay as normal. Joker odds change: every enabled Joker gets an equal chance, and Legendary Jokers can appear in the shop (see [Joker Odds](#joker-odds)).
+Anything you turn off is filtered out of the shop and booster packs. Tarot, Planet, Spectral, voucher and booster odds stay as normal. For Jokers you choose the odds with the `Joker odds` button: balanced (every enabled Joker equally likely) or the game's original rarity odds (see [Joker Odds](#joker-odds)).
 
 ## Features
 
@@ -103,14 +103,17 @@ Shop Curator can filter:
 - Spectral pack generation
 - Voucher selection
 - Booster pack selection
+- Cards that create random cards during a run, such as Judgment, Riff-raff, The Emperor, Purple Seal, Wraith and The Soul
 
-The mod is designed to affect shop and booster-pack availability, not every card-generating effect in the game.
+Cards created as one specific card (for example from a Tag or a Joker that always makes the same card) are not affected.
 
 ## Joker Odds
 
-While the mod is enabled and `Shop cards` is `On`, shop and Buffoon pack Jokers are picked from one combined pool of every enabled Joker. Each enabled Joker has the same chance of appearing, whatever its rarity. For example, with 1 Uncommon and 99 Rare Jokers enabled, each one has a 1 in 100 chance.
+The `Joker odds` button under the main switches picks how shop, pack and other random Jokers are chosen. It only applies while the mod is enabled and `Shop cards` is `On` (otherwise it turns grey).
 
-This replaces Balatro's normal rarity odds (roughly 70% Common, 25% Uncommon, 5% Rare), so Rare Jokers turn up more often than usual. Legendary Jokers are included in the pool too, so they can appear in the shop and Buffoon packs. Turn them `Off` in the Legendary Jokers category to keep them out.
+**Balanced** (purple, the default): every enabled Joker goes into one combined pool with the same chance of appearing, whatever its rarity. For example, with 1 Uncommon and 99 Rare Jokers enabled, each one has a 1 in 100 chance. Rare Jokers turn up much more often than usual, and Legendary Jokers can appear in the shop and Buffoon packs. Turn them `Off` in the Legendary Jokers category to keep them out.
+
+**Original** (blue): the game's normal rarity odds (roughly 70% Common, 25% Uncommon, 5% Rare), with your `Off` Jokers removed from each rarity. Legendaries stay out of the shop as usual. If every Joker of the rolled rarity is `Off`, one of your other enabled Jokers is picked instead; Legendaries are only used for this when nothing else is on.
 
 ## Fallback Behavior
 
@@ -122,7 +125,7 @@ The first shop of a run always offers a normal Buffoon pack. If you turn off one
 
 ## Version
 
-Current version: `1.0.0`
+Current version: `1.1.0`
 
 ## Author
 
