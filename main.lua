@@ -6,15 +6,19 @@ config.enabled = config.enabled ~= false
 config.force_shop_cards = config.force_shop_cards ~= false
 config.force_vouchers = config.force_vouchers ~= false
 config.force_boosters = config.force_boosters ~= false
+config.force_tags = config.force_tags ~= false
 -- true: every enabled Joker gets the same chance and Legendaries can show up
 -- in the shop. false: the game's normal rarity odds, with Off items removed.
 config.equal_joker_odds = config.equal_joker_odds ~= false
+-- true: Jokers you already own can be offered again, as if you had Showman.
+config.allow_duplicate_jokers = config.allow_duplicate_jokers == true
 config.card_blocklist = config.card_blocklist or {}
 config.voucher_blocklist = config.voucher_blocklist or {}
 config.booster_blocklist = config.booster_blocklist or {}
+config.tag_blocklist = config.tag_blocklist or {}
 config.presets = config.presets or {}
 
-local BLOCKLIST_KEYS = { "card_blocklist", "voucher_blocklist", "booster_blocklist" }
+local BLOCKLIST_KEYS = { "card_blocklist", "voucher_blocklist", "booster_blocklist", "tag_blocklist" }
 local PRESET_SLOTS = 3
 
 local ShopCurator = {
@@ -28,7 +32,8 @@ local ShopCurator = {
         "planet",
         "spectral",
         "vouchers",
-        "boosters"
+        "boosters",
+        "tags"
     },
     category_index = 1,
     page = {
@@ -41,7 +46,8 @@ local ShopCurator = {
         planet = 1,
         spectral = 1,
         vouchers = 1,
-        boosters = 1
+        boosters = 1,
+        tags = 1
     },
     rows_per_column = 7,
     columns = 2,
@@ -118,6 +124,12 @@ local ShopCurator = {
             blocklist = "booster_blocklist",
             enabled_key = "force_boosters",
             sets = { Booster = true }
+        },
+        tags = {
+            label = "Skip Tags",
+            blocklist = "tag_blocklist",
+            enabled_key = "force_tags",
+            sets = { Tag = true }
         }
     }
 }
@@ -256,11 +268,42 @@ local function live_description_lines(center)
     return #lines > 0 and lines or nil
 end
 
+-- Tags aren't cards, so their numbers ("Gain $25") come from a temporary Tag
+-- object instead. Like cards, the random state and tag counter are restored.
+local function live_tag_lines(center)
+    if not (Tag and generate_card_ui and G and G.P_TAGS and G.P_TAGS[center.key]) then
+        return nil
+    end
+
+    local saved_random = G.GAME and G.GAME.pseudorandom and copy_table and copy_table(G.GAME.pseudorandom)
+    local saved_tagid = G.tagid
+    local lines = {}
+    local ok, tag = pcall(Tag, center.key, true)
+    if ok and tag then
+        local vars_ok, loc_vars = pcall(tag.get_uibox_table, tag, nil, true)
+        local ui_ok, ui = pcall(generate_card_ui, center, nil, vars_ok and loc_vars or {}, "Tag", nil, nil, nil, nil, tag)
+        if ui_ok and type(ui) == "table" then
+            add_ui_lines(lines, ui.main)
+        end
+    end
+
+    G.tagid = saved_tagid
+    if saved_random then
+        G.GAME.pseudorandom = saved_random
+    end
+
+    return #lines > 0 and lines or nil
+end
+
 local function description_lines(center)
     if center and center.key then
         local cached = ShopCurator.description_cache[center.key]
         if cached == nil then
-            cached = live_description_lines(center) or false
+            if center.set == "Tag" then
+                cached = live_tag_lines(center) or false
+            else
+                cached = live_description_lines(center) or false
+            end
             ShopCurator.description_cache[center.key] = cached
         end
         if cached then
@@ -360,7 +403,7 @@ local function build_pool(pool_name)
         end
     end
 
-    for _, center in pairs(G.P_CENTERS) do
+    for _, center in pairs(def.sets.Tag and G.P_TAGS or G.P_CENTERS) do
         add_center(pool, seen, center, def)
     end
 
@@ -484,8 +527,18 @@ local function center_blocklist(center)
             return nil
         end
         return config.booster_blocklist
+    elseif center.set == "Tag" then
+        if not config.force_tags then
+            return nil
+        end
+        return config.tag_blocklist
     end
     return nil
+end
+
+-- Tags live in G.P_TAGS rather than G.P_CENTERS.
+local function lookup_center(key)
+    return G.P_CENTERS[key] or (G.P_TAGS and G.P_TAGS[key])
 end
 
 local function is_center_blocked(center)
@@ -507,6 +560,9 @@ local function type_uses_curator_pool(_type)
     end
     if _type == "Booster" then
         return config.force_boosters
+    end
+    if _type == "Tag" then
+        return config.force_tags
     end
     return false
 end
@@ -621,7 +677,7 @@ local function build_available_fallback_pool(_type)
     else
         local pool = old_get_current_pool(_type, nil, nil, "shopcurator_fallback")
         for _, key in ipairs(pool) do
-            local center = G.P_CENTERS[key]
+            local center = lookup_center(key)
             if key ~= "UNAVAILABLE" and center and not seen[key] and not is_center_blocked(center) then
                 seen[key] = true
                 fallback[#fallback + 1] = key
@@ -657,7 +713,7 @@ function get_current_pool(_type, _rarity, _legendary, _append)
         if key ~= "UNAVAILABLE" then
             unfiltered_available[#unfiltered_available + 1] = key
         end
-        local center = G.P_CENTERS[key]
+        local center = lookup_center(key)
         if center and is_center_blocked(center) then
             pool[i] = "UNAVAILABLE"
         elseif key ~= "UNAVAILABLE" then
@@ -704,9 +760,11 @@ local function sync_toggles()
     ShopCurator.labels.force_shop_cards = config.force_shop_cards and "On" or "Off"
     ShopCurator.labels.force_vouchers = config.force_vouchers and "On" or "Off"
     ShopCurator.labels.force_boosters = config.force_boosters and "On" or "Off"
+    ShopCurator.labels.force_tags = config.force_tags and "On" or "Off"
+    ShopCurator.labels.allow_duplicate_jokers = config.allow_duplicate_jokers and "On" or "Off"
 
     set_colour(toggle_colour("enabled"), state_colour(config.enabled))
-    for _, key in ipairs({ "force_shop_cards", "force_vouchers", "force_boosters" }) do
+    for _, key in ipairs({ "force_shop_cards", "force_vouchers", "force_boosters", "force_tags", "allow_duplicate_jokers" }) do
         set_colour(toggle_colour(key), state_colour(config[key], config.enabled))
     end
 
@@ -855,6 +913,48 @@ local RISKY_SPECTRALS = {
     "c_ectoplasm", "c_immolate", "c_ankh", "c_hex"
 }
 
+-- Naneinf: the cards and Tags that score-overflow ("naneinf") runs lean on.
+-- Copiers and retriggers, scaling xMult, Steel/Glass/Lucky/Red Seal card
+-- tricks, planet levelling, Negative/Polychrome sources and money to reroll.
+-- Planets, boosters and every voucher but four stay on. A judgement call.
+local NANEINF_KEEP = key_set({
+    -- Jokers
+    "j_blueprint", "j_brainstorm", "j_baron", "j_mime", "j_perkeo", "j_triboulet",
+    "j_yorick", "j_caino", "j_chicot", "j_hologram", "j_constellation", "j_cavendish",
+    "j_gros_michel", "j_campfire", "j_glass", "j_steel_joker", "j_hack", "j_dusk",
+    "j_sock_and_buskin", "j_hanging_chad", "j_photograph", "j_selzer", "j_baseball",
+    "j_obelisk", "j_madness", "j_vampire", "j_lucky_cat", "j_card_sharp",
+    "j_drivers_license", "j_ancient", "j_bloodstone", "j_idol", "j_throwback",
+    "j_invisible", "j_dna", "j_ring_master", "j_shoot_the_moon", "j_burnt", "j_space",
+    "j_astronomer", "j_oops", "j_acrobat", "j_stencil", "j_family", "j_diet_cola",
+    "j_cartomancer", "j_certificate", "j_midas_mask", "j_mr_bones",
+    -- Tarot
+    "c_fool", "c_magician", "c_high_priestess", "c_emperor", "c_chariot", "c_justice",
+    "c_hermit", "c_wheel_of_fortune", "c_strength", "c_hanged_man", "c_death",
+    "c_temperance", "c_judgement",
+    -- Spectral (The Soul and Black Hole are never blocked)
+    "c_cryptid", "c_deja_vu", "c_ectoplasm", "c_aura", "c_ankh", "c_trance", "c_medium",
+    "c_immolate", "c_hex", "c_wraith", "c_soul", "c_black_hole",
+    -- Tags
+    "tag_negative", "tag_polychrome", "tag_rare", "tag_double", "tag_ethereal",
+    "tag_charm", "tag_meteor", "tag_voucher", "tag_investment", "tag_economy",
+    "tag_coupon", "tag_d_six", "tag_orbital", "tag_buffoon", "tag_standard"
+})
+
+local NANEINF_OFF_VOUCHERS = key_set({ "v_hieroglyph", "v_petroglyph", "v_magic_trick", "v_illusion" })
+
+local NANEINF_CURATED = key_set({ "tarot", "spectral", "tags" })
+
+local function naneinf_blocks(center, pool_name)
+    if pool_name == "vouchers" then
+        return NANEINF_OFF_VOUCHERS[center.key] == true
+    end
+    if is_joker_pool(pool_name) or NANEINF_CURATED[pool_name] then
+        return not NANEINF_KEEP[center.key]
+    end
+    return false
+end
+
 local BUILTIN_PRESETS = {
     { label = "Everything On", blocks = block_nothing },
     { label = "No Commons", blocks = block_pools({ "joker_common" }) },
@@ -866,6 +966,7 @@ local BUILTIN_PRESETS = {
     { label = "Chip Stacker", blocks = only_jokers(CHIP_JOKERS, { "chips", "xchips" }) },
     { label = "Showman's Circus", blocks = only_jokers(COPY_JOKERS, { "copying", "retrigger" }) },
     { label = "Safe Spectrals", blocks = block_keys(RISKY_SPECTRALS) },
+    { label = "Naneinf", blocks = naneinf_blocks },
     {
         label = "Mega Packs Only",
         blocks = function(center, pool_name)
@@ -952,7 +1053,13 @@ local function refresh_rows()
             row.key = center.key
             row.number = tostring(start_index + i)
             row.name = truncate(safe_name(center), 22)
-            row.set = center.set == "Joker" and rarity_name(center.rarity) or (center.set or "")
+            if center.set == "Joker" then
+                row.set = rarity_name(center.rarity)
+            elseif center.set == "Tag" then
+                row.set = center.min_ante and ("Ante " .. center.min_ante .. "+") or "Tag"
+            else
+                row.set = center.set or ""
+            end
             row.selected = is_on and "On" or "Off"
             set_colour(row.colour, state_colour(is_on, group_active and true or false))
             set_tooltip(row, safe_name(center), description_lines(center))
@@ -1045,7 +1152,8 @@ local function apply_blocklists(lists, name)
     local before = {}
     for _, blocklist_key in ipairs(BLOCKLIST_KEYS) do
         before[blocklist_key] = config[blocklist_key] or {}
-        config[blocklist_key] = copy_blocklist(lists[blocklist_key])
+        -- Presets saved before a category existed keep its current choices.
+        config[blocklist_key] = copy_blocklist(lists[blocklist_key] or before[blocklist_key])
     end
 
     local per_page = ShopCurator.rows_per_column * ShopCurator.columns
@@ -1149,7 +1257,7 @@ local function button_node(label, button, extra, width)
     }
 end
 
-local function toggle_inline(label, key)
+local function toggle_inline(label, key, tooltip)
     return {
         n = G.UIT.C,
         config = { align = "cm", padding = 0.04 },
@@ -1171,7 +1279,8 @@ local function toggle_inline(label, key)
                     shadow = true,
                     colour = toggle_colour(key),
                     button = "shopcurator_toggle",
-                    config_key = key
+                    config_key = key,
+                    tooltip = tooltip
                 },
                 nodes = { ref_text_node(ShopCurator.labels, key, 0.24) }
             }
@@ -1189,8 +1298,17 @@ local ODDS_TOOLTIP = {
     }
 }
 
--- The odds switch sits at the end of the main switch row, with its own
--- colours (purple/blue) so it stands out from the On/Off buttons.
+local DUPLICATES_TOOLTIP = {
+    title = "Duplicate Jokers",
+    text = {
+        "On: Jokers you already own can show up",
+        "again, as if you always had Showman.",
+        "Off: the game's normal rule (no repeats)."
+    }
+}
+
+-- The odds switch sits on the Jokers row, with its own colours
+-- (purple/blue) so it stands out from the On/Off buttons.
 local function odds_inline()
     return {
         n = G.UIT.C,
@@ -1206,7 +1324,7 @@ local function odds_inline()
                 config = {
                     align = "cm",
                     minw = 1.5,
-                    minh = 0.34,
+                    minh = 0.3,
                     padding = 0.04,
                     r = 0.1,
                     hover = true,
@@ -1249,7 +1367,7 @@ local function item_row(i)
     local row = ShopCurator.rows[i]
     return {
         n = G.UIT.R,
-        config = { align = "cm", padding = 0.012 },
+        config = { align = "cm", padding = 0.008 },
         nodes = {
             {
                 n = G.UIT.C,
@@ -1261,7 +1379,7 @@ local function item_row(i)
                 config = {
                     align = "cm",
                     minw = 0.75,
-                    minh = 0.34,
+                    minh = 0.31,
                     padding = 0.03,
                     r = 0.08,
                     hover = true,
@@ -1278,7 +1396,7 @@ local function item_row(i)
                 config = {
                     align = "cm",
                     minw = 1.0,
-                    minh = 0.34,
+                    minh = 0.31,
                     padding = 0.03,
                     r = 0.05,
                     colour = G.C.UI.BACKGROUND_INACTIVE,
@@ -1291,7 +1409,7 @@ local function item_row(i)
                 config = {
                     align = "cl",
                     minw = 2.95,
-                    minh = 0.34,
+                    minh = 0.31,
                     padding = 0.03,
                     r = 0.05,
                     colour = G.C.WHITE,
@@ -1382,8 +1500,16 @@ MOD.config_tab = function()
                             toggle_inline("Shop cards", "force_shop_cards"),
                             toggle_inline("Vouchers", "force_vouchers"),
                             toggle_inline("Boosters", "force_boosters"),
+                            toggle_inline("Tags", "force_tags")
+                        }
+                    },
+                    {
+                        n = G.UIT.R,
+                        config = { align = "cm", padding = 0.01 },
+                        nodes = {
+                            odds_inline(),
                             { n = G.UIT.B, config = { w = 0.3, h = 0.1 } },
-                            odds_inline()
+                            toggle_inline("Duplicate Jokers", "allow_duplicate_jokers", DUPLICATES_TOOLTIP)
                         }
                     },
                     {
@@ -1493,6 +1619,36 @@ function create_card(_type, area, legendary, _rarity, skip_materialize, soulable
         end)
     end
     return old_create_card(_type, area, legendary, _rarity, skip_materialize, soulable, forced_key, key_append)
+end
+
+-- Steamodded asks SMODS.showman whether a card you already own may be
+-- offered again (it answers yes while you hold Showman). Saying yes for
+-- every Joker lets duplicates show up in the shop, packs and from cards
+-- like Judgment, while Tarot, Planet and Spectral cards stay as normal.
+if SMODS and SMODS.showman then
+    local old_showman = SMODS.showman
+    function SMODS.showman(card_key, ...)
+        if config.enabled and config.allow_duplicate_jokers then
+            local center = G and G.P_CENTERS and G.P_CENTERS[card_key]
+            if center and center.set == "Joker" then
+                return true
+            end
+        end
+        return old_showman(card_key, ...)
+    end
+end
+
+-- Skip Tags offered with each Small and Big Blind. If every Tag is Off the
+-- game still needs one, so it falls back to its default (Handy Tag).
+local old_get_next_tag_key = get_next_tag_key
+function get_next_tag_key(...)
+    local args = { ... }
+    if config.force_tags then
+        return with_blocked_keys_banned("tag_blocklist", function()
+            return old_get_next_tag_key(unpack(args))
+        end)
+    end
+    return old_get_next_tag_key(unpack(args))
 end
 
 local old_get_next_voucher_key = get_next_voucher_key
